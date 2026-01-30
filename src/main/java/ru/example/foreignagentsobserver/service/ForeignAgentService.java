@@ -9,6 +9,7 @@ import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import ru.example.foreignagentsobserver.model.ForeignAgent;
 import ru.example.foreignagentsobserver.repository.ForeignAgentRepository;
 
@@ -32,7 +33,9 @@ public class ForeignAgentService {
     private static final DateTimeFormatter DATE_TIME_FORMATTER =
             DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss");
 
-    public int parseExcel(File excelFile) throws Exception {
+
+    @Transactional
+    public void parseExcelAndSave(File excelFile) throws Exception {
         log.info("Начало парсинга Excel файла: {}", excelFile.getName());
 
         List<ForeignAgent> agents = parseExcelFile(excelFile);
@@ -40,8 +43,6 @@ public class ForeignAgentService {
 
         foreignAgentRepository.saveAllProcedure(agents);
         log.info("Сохранено в базу: {} записей", agents.size());
-
-        return agents.size();
     }
 
     private List<ForeignAgent> parseExcelFile(File excelFile) throws Exception {

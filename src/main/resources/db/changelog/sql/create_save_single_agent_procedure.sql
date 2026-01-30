@@ -1,39 +1,28 @@
-
-BEGIN
-    EXECUTE IMMEDIATE 'DROP PROCEDURE save_single_agent';
-EXCEPTION
-    WHEN OTHERS THEN
-        IF SQLCODE != -4043 THEN
-            RAISE;
-        END IF;
-END;
-/
-
 CREATE OR REPLACE PROCEDURE save_single_agent(
-    p_account_agreement_date DATE,
-    p_account_opening_date DATE,
-    p_address CLOB,
-    p_agent_type VARCHAR2(255),
-    p_authorized_bank_name VARCHAR2(255),
-    p_bank_bic VARCHAR2(255),
-    p_birth_date DATE,
-    p_correspondent_account VARCHAR2(255),
-    p_entry_number VARCHAR2(255),
-    p_exclusion_decision_date DATE,
-    p_full_name CLOB,
-    p_inclusion_decision_date DATE,
-    p_inclusion_reason CLOB,
-    p_inn VARCHAR2(255),
-    p_ogrn VARCHAR2(255),
-    p_participants_name CLOB,
-    p_publication_date DATE,
-    p_registration_number VARCHAR2(255),
-    p_registry_export_date TIMESTAMP,
-    p_snils VARCHAR2(255),
-    p_special_account_number VARCHAR2(255),
-    p_website_domain CLOB
+    p_account_agreement_date IN DATE,
+    p_account_opening_date IN DATE,
+    p_address IN CLOB,
+    p_agent_type IN VARCHAR2,
+    p_authorized_bank_name IN VARCHAR2,
+    p_bank_bic IN VARCHAR2,
+    p_birth_date IN DATE,
+    p_correspondent_account IN VARCHAR2,
+    p_entry_number IN VARCHAR2,
+    p_exclusion_decision_date IN DATE,
+    p_full_name IN CLOB,
+    p_inclusion_decision_date IN DATE,
+    p_inclusion_reason IN CLOB,
+    p_inn IN VARCHAR2,
+    p_ogrn IN VARCHAR2,
+    p_participants_name IN CLOB,
+    p_publication_date IN DATE,
+    p_registration_number IN VARCHAR2,
+    p_registry_export_date IN TIMESTAMP,
+    p_snils IN VARCHAR2,
+    p_special_account_number IN VARCHAR2,
+    p_website_domain IN CLOB
 )
-IS
+    IS
 BEGIN
     INSERT INTO foreign_agents (
         account_agreement_date,
@@ -81,6 +70,6 @@ BEGIN
                  p_snils,
                  p_special_account_number,
                  p_website_domain
-    );
-END;
+             );
+END save_single_agent;
 /

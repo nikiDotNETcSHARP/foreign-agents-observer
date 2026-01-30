@@ -24,6 +24,12 @@ spring:
           batch_size: 20
           fetch_size: 100
 
+  liquibase:
+    enabled: true
+    change-log: classpath:db/changelog/db.changelog-master.yml
+    default-schema: SYSTEM
+    liquibase-schema: SYSTEM
+
 logging:
   level:
     org.springframework.jdbc.core.JdbcTemplate: DEBUG

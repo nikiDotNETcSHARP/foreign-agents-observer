@@ -20,6 +20,8 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -35,14 +37,45 @@ public class ForeignAgentService {
 
 
     @Transactional
-    public void parseExcelAndSave(File excelFile) throws Exception {
+    public void processExcel(File excelFile) throws Exception {
         log.info("Начало парсинга Excel файла: {}", excelFile.getName());
 
-        List<ForeignAgent> agents = parseExcelFile(excelFile);
-        log.info("Распаршено записей: {}", agents.size());
+        List<ForeignAgent> excelAgents = parseExcelFile(excelFile);
+        log.info("Распаршено записей из Excel: {}", excelAgents.size());
 
-        foreignAgentRepository.saveAllProcedure(agents);
-        log.info("Сохранено в базу: {} записей", agents.size());
+        // Получаем все существующие записи из БД
+        List<ForeignAgent> existingAgents = foreignAgentRepository.findAll();
+        log.info("Найдено записей в базе данных: {}", existingAgents.size());
+
+        // Создаем множество уникальных идентификаторов из БД для быстрого поиска
+        Set<String> existingUniqueKeys = existingAgents.stream()
+                .map(this::getUniqueKey)
+                .collect(Collectors.toSet());
+
+        List<ForeignAgent> agentsToInsert = new ArrayList<>();
+        int skippedCount = 0;
+
+        // Сравниваем каждую запись из Excel
+        for (ForeignAgent excelAgent : excelAgents) {
+            String uniqueKey = getUniqueKey(excelAgent);
+
+            if (!existingUniqueKeys.contains(uniqueKey)) {
+                agentsToInsert.add(excelAgent);
+            } else {
+                skippedCount++;
+                log.debug("Запись уже существует, пропускаем: {}", uniqueKey);
+            }
+        }
+
+        // Вставляем только новые записи
+        if (!agentsToInsert.isEmpty()) {
+            foreignAgentRepository.saveAllProcedure(agentsToInsert);
+            log.info("Сохранено новых записей: {} из {}", agentsToInsert.size(), excelAgents.size());
+        } else {
+            log.info("Нет новых записей для сохранения");
+        }
+
+        log.info("Пропущено существующих записей: {}", skippedCount);
     }
 
     private List<ForeignAgent> parseExcelFile(File excelFile) throws Exception {
@@ -212,5 +245,39 @@ public class ForeignAgentService {
             log.warn("Не удалось распарсить дату/время: {} ({})", dateTimeStr, e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * Метод для создания уникального ключа записи ForeignAgent
+     * Используем комбинацию наиболее стабильных полей для идентификации уникальности
+     */
+    private String getUniqueKey(ForeignAgent agent) {
+        StringBuilder keyBuilder = new StringBuilder();
+
+        if (agent.getFullName() != null) {
+            keyBuilder.append(agent.getFullName().trim().toLowerCase());
+        }
+        keyBuilder.append("|");
+
+        if (agent.getInn() != null) {
+            keyBuilder.append(agent.getInn().trim());
+        }
+        keyBuilder.append("|");
+
+        if (agent.getInclusionDecisionDate() != null) {
+            keyBuilder.append(agent.getInclusionDecisionDate());
+        }
+        keyBuilder.append("|");
+
+        if (agent.getOgrn() != null) {
+            keyBuilder.append(agent.getOgrn().trim());
+        }
+        keyBuilder.append("|");
+
+        if (agent.getRegistrationNumber() != null) {
+            keyBuilder.append(agent.getRegistrationNumber().trim());
+        }
+
+        return keyBuilder.toString();
     }
 }

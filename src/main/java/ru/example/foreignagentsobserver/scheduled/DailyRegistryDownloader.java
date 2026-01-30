@@ -24,7 +24,7 @@ public class DailyRegistryDownloader {
         try {
             File excelFile = downloader.downloadRegistry();
 
-            foreignAgentService.parseExcelAndSave(excelFile);
+            foreignAgentService.processExcel(excelFile);
 
             System.out.println("Ежедневное скачивание завершено: " + excelFile.getName());
 

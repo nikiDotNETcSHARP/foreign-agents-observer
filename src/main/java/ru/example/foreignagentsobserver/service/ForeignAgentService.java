@@ -10,17 +10,17 @@ import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import ru.example.foreignagentsobserver.dto.SyncData;
 import ru.example.foreignagentsobserver.model.ForeignAgent;
 import ru.example.foreignagentsobserver.repository.ForeignAgentRepository;
+import ru.example.foreignagentsobserver.repository.sync.SyncRepository;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Set;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
@@ -29,6 +29,7 @@ import java.util.stream.Collectors;
 public class ForeignAgentService {
 
     private final ForeignAgentRepository foreignAgentRepository;
+    private final SyncRepository syncRepository;
 
     private static final DateTimeFormatter DATE_FORMATTER =
             DateTimeFormatter.ofPattern("dd.MM.yyyy");
@@ -37,45 +38,86 @@ public class ForeignAgentService {
 
 
     @Transactional
-    public void processExcel(File excelFile) throws Exception {
+    public SyncData processExcel(File excelFile) throws Exception {
         log.info("Начало парсинга Excel файла: {}", excelFile.getName());
 
         List<ForeignAgent> excelAgents = parseExcelFile(excelFile);
         log.info("Распаршено записей из Excel: {}", excelAgents.size());
 
-        // Получаем все существующие записи из БД
         List<ForeignAgent> existingAgents = foreignAgentRepository.findAll();
         log.info("Найдено записей в базе данных: {}", existingAgents.size());
 
-        // Создаем множество уникальных идентификаторов из БД для быстрого поиска
-        Set<String> existingUniqueKeys = existingAgents.stream()
+        Map<String, ForeignAgent> existingAgentsMap = existingAgents.stream()
+                .collect(Collectors.toMap(
+                        this::getUniqueKey,
+                        agent -> agent,
+                        (agent1, agent2) -> agent1
+                ));
+
+        Set<String> excelUniqueKeys = excelAgents.stream()
                 .map(this::getUniqueKey)
                 .collect(Collectors.toSet());
 
         List<ForeignAgent> agentsToInsert = new ArrayList<>();
-        int skippedCount = 0;
+        List<ForeignAgent> agentsToUpdate = new ArrayList<>();
+        List<ForeignAgent> agentsToDelete = new ArrayList<>();
+        int skippedIdenticalCount = 0; // Счетчик идентичных записей
 
-        // Сравниваем каждую запись из Excel
+        // Обрабатываем записи из Excel
         for (ForeignAgent excelAgent : excelAgents) {
             String uniqueKey = getUniqueKey(excelAgent);
+            ForeignAgent existingAgent = existingAgentsMap.get(uniqueKey);
 
-            if (!existingUniqueKeys.contains(uniqueKey)) {
-                agentsToInsert.add(excelAgent);
+            if (existingAgent == null) {
+                agentsToInsert.add(excelAgent); // Новая запись
             } else {
-                skippedCount++;
-                log.debug("Запись уже существует, пропускаем: {}", uniqueKey);
+                // Запись уже существует - проверяем изменения
+                if (hasDataChanged(excelAgent, existingAgent)) {
+                    // Данные изменились - обновляем
+                    updateAgentData(existingAgent, excelAgent);
+                    agentsToUpdate.add(existingAgent);
+                    log.debug("Данные изменились, обновляем: {}", uniqueKey);
+                } else {
+                    // Данные идентичны - пропускаем
+                    skippedIdenticalCount++;
+                    log.debug("Данные идентичны, пропускаем: {}", uniqueKey);
+                }
             }
         }
 
-        // Вставляем только новые записи
-        if (!agentsToInsert.isEmpty()) {
-            foreignAgentRepository.saveAllProcedure(agentsToInsert);
-            log.info("Сохранено новых записей: {} из {}", agentsToInsert.size(), excelAgents.size());
-        } else {
-            log.info("Нет новых записей для сохранения");
+        // Находим записи для удаления
+        for (ForeignAgent existingAgent : existingAgents) {
+            String uniqueKey = getUniqueKey(existingAgent);
+            if (!excelUniqueKeys.contains(uniqueKey)) {
+                agentsToDelete.add(existingAgent);
+            }
         }
 
-        log.info("Пропущено существующих записей: {}", skippedCount);
+        // Выполняем операции в БД
+        if (!agentsToDelete.isEmpty()) {
+            foreignAgentRepository.deleteAll(agentsToDelete);
+            log.info("Удалено записей, отсутствующих в Excel: {}", agentsToDelete.size());
+        }
+
+        if (!agentsToUpdate.isEmpty()) {
+            foreignAgentRepository.saveAll(agentsToUpdate);
+            log.info("Обновлено записей: {}", agentsToUpdate.size());
+        }
+
+        if (!agentsToInsert.isEmpty()) {
+            foreignAgentRepository.saveAll(agentsToInsert);
+            log.info("Сохранено новых записей: {}", agentsToInsert.size());
+        }
+
+        log.info("Пропущено идентичных записей: {}", skippedIdenticalCount);
+
+        // Подготавливаем данные для синхронизации
+        SyncData syncData = syncRepository.prepareSyncData(agentsToInsert, agentsToUpdate, agentsToDelete);
+
+        log.info("Подготовлены данные для синхронизации: +{} новых, ~{} обновлено, -{} удалено, ={} пропущено",
+                agentsToInsert.size(), agentsToUpdate.size(), agentsToDelete.size(), skippedIdenticalCount);
+
+        return syncData;
     }
 
     private List<ForeignAgent> parseExcelFile(File excelFile) throws Exception {
@@ -279,5 +321,179 @@ public class ForeignAgentService {
         }
 
         return keyBuilder.toString();
+    }
+
+    /**
+     * Проверяет, изменились ли данные агента
+     */
+    private boolean hasDataChanged(ForeignAgent newAgent, ForeignAgent existingAgent) {
+        return !Objects.equals(newAgent.getFullName(), existingAgent.getFullName()) ||
+                !Objects.equals(newAgent.getInn(), existingAgent.getInn()) ||
+                !Objects.equals(newAgent.getOgrn(), existingAgent.getOgrn()) ||
+                !Objects.equals(newAgent.getSnils(), existingAgent.getSnils()) ||
+                !Objects.equals(newAgent.getInclusionReason(), existingAgent.getInclusionReason()) ||
+                !Objects.equals(newAgent.getInclusionDecisionDate(), existingAgent.getInclusionDecisionDate()) ||
+                !Objects.equals(newAgent.getExclusionDecisionDate(), existingAgent.getExclusionDecisionDate()) ||
+                !Objects.equals(newAgent.getWebsiteDomain(), existingAgent.getWebsiteDomain()) ||
+                !Objects.equals(newAgent.getAgentType(), existingAgent.getAgentType()) ||
+                !Objects.equals(newAgent.getRegistrationNumber(), existingAgent.getRegistrationNumber()) ||
+                !Objects.equals(newAgent.getBirthDate(), existingAgent.getBirthDate()) ||
+                !Objects.equals(newAgent.getParticipantsName(), existingAgent.getParticipantsName()) ||
+                !Objects.equals(newAgent.getAddress(), existingAgent.getAddress()) ||
+                !Objects.equals(newAgent.getPublicationDate(), existingAgent.getPublicationDate()) ||
+                !Objects.equals(newAgent.getSpecialAccountNumber(), existingAgent.getSpecialAccountNumber()) ||
+                !Objects.equals(newAgent.getAuthorizedBankName(), existingAgent.getAuthorizedBankName()) ||
+                !Objects.equals(newAgent.getBankBic(), existingAgent.getBankBic()) ||
+                !Objects.equals(newAgent.getCorrespondentAccount(), existingAgent.getCorrespondentAccount()) ||
+                !Objects.equals(newAgent.getAccountOpeningDate(), existingAgent.getAccountOpeningDate()) ||
+                !Objects.equals(newAgent.getAccountAgreementDate(), existingAgent.getAccountAgreementDate());
+    }
+
+
+    /**
+     * Обновляет данные существующего агента новыми значениями
+     * Изменяет только те поля, которые действительно изменились
+     */
+    private void updateAgentData(ForeignAgent existingAgent, ForeignAgent newAgent) {
+        boolean hasChanges = false;
+
+        // Проверяем и обновляем только изменившиеся поля
+        if (!stringsEqual(existingAgent.getFullName(), newAgent.getFullName())) {
+            existingAgent.setFullName(newAgent.getFullName());
+            hasChanges = true;
+        }
+
+        if (!stringsEqual(existingAgent.getInn(), newAgent.getInn())) {
+            existingAgent.setInn(newAgent.getInn());
+            hasChanges = true;
+        }
+
+        if (!stringsEqual(existingAgent.getOgrn(), newAgent.getOgrn())) {
+            existingAgent.setOgrn(newAgent.getOgrn());
+            hasChanges = true;
+        }
+
+        if (!stringsEqual(existingAgent.getSnils(), newAgent.getSnils())) {
+            existingAgent.setSnils(newAgent.getSnils());
+            hasChanges = true;
+        }
+
+        if (!stringsEqual(existingAgent.getInclusionReason(), newAgent.getInclusionReason())) {
+            existingAgent.setInclusionReason(newAgent.getInclusionReason());
+            hasChanges = true;
+        }
+
+        if (!datesEqual(existingAgent.getInclusionDecisionDate(), newAgent.getInclusionDecisionDate())) {
+            existingAgent.setInclusionDecisionDate(newAgent.getInclusionDecisionDate());
+            hasChanges = true;
+        }
+
+        if (!datesEqual(existingAgent.getExclusionDecisionDate(), newAgent.getExclusionDecisionDate())) {
+            existingAgent.setExclusionDecisionDate(newAgent.getExclusionDecisionDate());
+            hasChanges = true;
+        }
+
+        if (!stringsEqual(existingAgent.getWebsiteDomain(), newAgent.getWebsiteDomain())) {
+            existingAgent.setWebsiteDomain(newAgent.getWebsiteDomain());
+            hasChanges = true;
+        }
+
+        if (!stringsEqual(existingAgent.getAgentType(), newAgent.getAgentType())) {
+            existingAgent.setAgentType(newAgent.getAgentType());
+            hasChanges = true;
+        }
+
+        if (!stringsEqual(existingAgent.getRegistrationNumber(), newAgent.getRegistrationNumber())) {
+            existingAgent.setRegistrationNumber(newAgent.getRegistrationNumber());
+            hasChanges = true;
+        }
+
+        if (!datesEqual(existingAgent.getBirthDate(), newAgent.getBirthDate())) {
+            existingAgent.setBirthDate(newAgent.getBirthDate());
+            hasChanges = true;
+        }
+
+        if (!stringsEqual(existingAgent.getParticipantsName(), newAgent.getParticipantsName())) {
+            existingAgent.setParticipantsName(newAgent.getParticipantsName());
+            hasChanges = true;
+        }
+
+        if (!stringsEqual(existingAgent.getAddress(), newAgent.getAddress())) {
+            existingAgent.setAddress(newAgent.getAddress());
+            hasChanges = true;
+        }
+
+        if (!datesEqual(existingAgent.getPublicationDate(), newAgent.getPublicationDate())) {
+            existingAgent.setPublicationDate(newAgent.getPublicationDate());
+            hasChanges = true;
+        }
+
+        if (!stringsEqual(existingAgent.getSpecialAccountNumber(), newAgent.getSpecialAccountNumber())) {
+            existingAgent.setSpecialAccountNumber(newAgent.getSpecialAccountNumber());
+            hasChanges = true;
+        }
+
+        if (!stringsEqual(existingAgent.getAuthorizedBankName(), newAgent.getAuthorizedBankName())) {
+            existingAgent.setAuthorizedBankName(newAgent.getAuthorizedBankName());
+            hasChanges = true;
+        }
+
+        if (!stringsEqual(existingAgent.getBankBic(), newAgent.getBankBic())) {
+            existingAgent.setBankBic(newAgent.getBankBic());
+            hasChanges = true;
+        }
+
+        if (!stringsEqual(existingAgent.getCorrespondentAccount(), newAgent.getCorrespondentAccount())) {
+            existingAgent.setCorrespondentAccount(newAgent.getCorrespondentAccount());
+            hasChanges = true;
+        }
+
+        if (!datesEqual(existingAgent.getAccountOpeningDate(), newAgent.getAccountOpeningDate())) {
+            existingAgent.setAccountOpeningDate(newAgent.getAccountOpeningDate());
+            hasChanges = true;
+        }
+
+        if (!datesEqual(existingAgent.getAccountAgreementDate(), newAgent.getAccountAgreementDate())) {
+            existingAgent.setAccountAgreementDate(newAgent.getAccountAgreementDate());
+            hasChanges = true;
+        }
+
+        // Служебные поля не обновляем - они остаются как есть
+        // existingAgent.setRegistryExportDate(registryExportDate);
+        // existingAgent.setEntryNumber(entryNumber);
+
+        if (hasChanges) {
+            log.debug("Обновлены данные для агента: {} (ID: {})",
+                    existingAgent.getFullName(), existingAgent.getId());
+        } else {
+            log.debug("Данные не изменились для агента: {} (ID: {})",
+                    existingAgent.getFullName(), existingAgent.getId());
+        }
+    }
+
+    /**
+     * Сравнивает две строки с учетом null и trim
+     */
+    private boolean stringsEqual(String str1, String str2) {
+        if (str1 == null && str2 == null) {
+            return true;
+        }
+        if (str1 == null || str2 == null) {
+            return false;
+        }
+        return str1.trim().equals(str2.trim());
+    }
+
+    /**
+     * Сравнивает две даты LocalDate с учетом null
+     */
+    private boolean datesEqual(LocalDate date1, LocalDate date2) {
+        if (date1 == null && date2 == null) {
+            return true;
+        }
+        if (date1 == null || date2 == null) {
+            return false;
+        }
+        return date1.equals(date2);
     }
 }

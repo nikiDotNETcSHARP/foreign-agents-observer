@@ -23,6 +23,10 @@ spring:
         jdbc:
           batch_size: 20
           fetch_size: 100
+        cache:
+          use_second_level_cache: false
+          use_query_cache: false
+        current_session_context_class: thread
 
   liquibase:
     enabled: true

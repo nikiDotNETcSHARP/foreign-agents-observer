@@ -1,9 +1,8 @@
-package ru.example.foreignagentsobserver.dto;
+package ru.example.foreignagentsobserver.model;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;
-import lombok.NoArgsConstructor;
-import ru.example.foreignagentsobserver.model.ForeignAgent;
+import lombok.NoArgsConstructor;;
 
 import java.util.List;
 
@@ -13,7 +12,13 @@ import java.util.List;
 public class SyncData {
     private List<ForeignAgent> agentsToInsert;
     private List<ForeignAgent> agentsToUpdate;
-    private List<Long> idsToDelete; // Просто ID для удаления
+    private List<ForeignAgent> idsToDelete;
     private String timestamp;
     private String source = "foreign-agents-observer";
+
+    public boolean isEmpty() {
+        return (agentsToInsert == null || agentsToInsert.isEmpty()) &&
+                (agentsToUpdate == null || agentsToUpdate.isEmpty()) &&
+                (idsToDelete == null || idsToDelete.isEmpty());
+    }
 }

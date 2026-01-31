@@ -2,25 +2,23 @@ package ru.example.foreignagentsobserver.service;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.poi.ss.usermodel.Cell;
-import org.apache.poi.ss.usermodel.DateUtil;
-import org.apache.poi.ss.usermodel.Row;
-import org.apache.poi.ss.usermodel.Sheet;
-import org.apache.poi.ss.usermodel.Workbook;
-import org.apache.poi.ss.usermodel.WorkbookFactory;
+import org.apache.poi.ss.usermodel.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import ru.example.foreignagentsobserver.dto.SyncData;
+import ru.example.foreignagentsobserver.model.SyncData;
 import ru.example.foreignagentsobserver.model.ForeignAgent;
-import ru.example.foreignagentsobserver.repository.ForeignAgentRepository;
-import ru.example.foreignagentsobserver.repository.sync.SyncRepository;
+import ru.example.foreignagentsobserver.repository.ForeignAgentJdbcRepository;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -28,8 +26,7 @@ import java.util.stream.Collectors;
 @Slf4j
 public class ForeignAgentService {
 
-    private final ForeignAgentRepository foreignAgentRepository;
-    private final SyncRepository syncRepository;
+    private final ForeignAgentJdbcRepository foreignAgentJdbcRepository;
 
     private static final DateTimeFormatter DATE_FORMATTER =
             DateTimeFormatter.ofPattern("dd.MM.yyyy");
@@ -44,7 +41,7 @@ public class ForeignAgentService {
         List<ForeignAgent> excelAgents = parseExcelFile(excelFile);
         log.info("Распаршено записей из Excel: {}", excelAgents.size());
 
-        List<ForeignAgent> existingAgents = foreignAgentRepository.findAll();
+        List<ForeignAgent> existingAgents = foreignAgentJdbcRepository.findAll();
         log.info("Найдено записей в базе данных: {}", existingAgents.size());
 
         Map<String, ForeignAgent> existingAgentsMap = existingAgents.stream()
@@ -63,7 +60,7 @@ public class ForeignAgentService {
         List<ForeignAgent> agentsToDelete = new ArrayList<>();
         int skippedIdenticalCount = 0; // Счетчик идентичных записей
 
-        // Обрабатываем записи из Excel
+        // Сравнение данных Excel и БД
         for (ForeignAgent excelAgent : excelAgents) {
             String uniqueKey = getUniqueKey(excelAgent);
             ForeignAgent existingAgent = existingAgentsMap.get(uniqueKey);
@@ -80,7 +77,6 @@ public class ForeignAgentService {
                 } else {
                     // Данные идентичны - пропускаем
                     skippedIdenticalCount++;
-                    log.debug("Данные идентичны, пропускаем: {}", uniqueKey);
                 }
             }
         }
@@ -95,24 +91,28 @@ public class ForeignAgentService {
 
         // Выполняем операции в БД
         if (!agentsToDelete.isEmpty()) {
-            foreignAgentRepository.deleteAll(agentsToDelete);
+            foreignAgentJdbcRepository.deleteAll(agentsToDelete);
             log.info("Удалено записей, отсутствующих в Excel: {}", agentsToDelete.size());
         }
 
         if (!agentsToUpdate.isEmpty()) {
-            foreignAgentRepository.saveAll(agentsToUpdate);
+            foreignAgentJdbcRepository.updateAgentsInBatch(agentsToUpdate);
             log.info("Обновлено записей: {}", agentsToUpdate.size());
         }
 
         if (!agentsToInsert.isEmpty()) {
-            foreignAgentRepository.saveAll(agentsToInsert);
+            foreignAgentJdbcRepository.saveAllProcedure(agentsToInsert);
             log.info("Сохранено новых записей: {}", agentsToInsert.size());
         }
 
         log.info("Пропущено идентичных записей: {}", skippedIdenticalCount);
 
         // Подготавливаем данные для синхронизации
-        SyncData syncData = syncRepository.prepareSyncData(agentsToInsert, agentsToUpdate, agentsToDelete);
+        SyncData syncData = new SyncData(agentsToInsert,
+                                         agentsToUpdate,
+                                         agentsToDelete,
+                                         LocalDateTime.now().format(DATE_TIME_FORMATTER),
+                                         "foreign-agents-observer");
 
         log.info("Подготовлены данные для синхронизации: +{} новых, ~{} обновлено, -{} удалено, ={} пропущено",
                 agentsToInsert.size(), agentsToUpdate.size(), agentsToDelete.size(), skippedIdenticalCount);
@@ -148,73 +148,50 @@ public class ForeignAgentService {
 
     private ForeignAgent parseRow(Row row, LocalDateTime exportDate) {
         ForeignAgent agent = new ForeignAgent();
-
         agent.setRegistryExportDate(exportDate);
 
-        // Столбец A: № п/п
-        agent.setEntryNumber(getCellValue(row, 0));
+        // Столбец A: № п/п - идентификатор записи
+        String entryNumber = getCellValue(row, 0);
+        if (entryNumber == null || entryNumber.trim().isEmpty()) {
+            log.warn("Пропущена строка {}: отсутствует № п/п", row.getRowNum() + 1);
+            return null;
+        }
+        agent.setEntryNumber(entryNumber.trim());
 
-        // Столбец B: Полное наименование/ФИО
-        agent.setFullName(getCellValue(row, 1));
+        String fullName = getCellValue(row, 1);
+        if (fullName == null || fullName.trim().isEmpty()) {
+            log.warn("Пропущена строка {} (№ п/п: {}): отсутствует ФИО/наименование",
+                    row.getRowNum() + 1, entryNumber);
+            return null;
+        }
+        agent.setFullName(fullName.trim());
 
-        // Столбец C: Основания для включения
         agent.setInclusionReason(getCellValue(row, 2));
-
-        // Столбец D: Дата решения о включении
         agent.setInclusionDecisionDate(parseDate(getCellValue(row, 3)));
-
-        // Столбец E: Дата решения об исключении
         agent.setExclusionDecisionDate(parseDate(getCellValue(row, 4)));
-
-        // Столбец F: Доменное имя
         agent.setWebsiteDomain(getCellValue(row, 5));
-
-        // Столбец G: Тип иностранного агента
         agent.setAgentType(getCellValue(row, 6));
-
-        // Столбец H: Регистрационный номер
         agent.setRegistrationNumber(getCellValue(row, 7));
-
-        // Столбец I: ИНН
         agent.setInn(getCellValue(row, 8));
-
-        // Столбец J: ОГРН
         agent.setOgrn(getCellValue(row, 9));
-
-        // Столбец K: СНИЛС
         agent.setSnils(getCellValue(row, 10));
-
-        // Столбец L: Дата рождения
         agent.setBirthDate(parseDate(getCellValue(row, 11)));
-
-        // Столбец M: Участники
         agent.setParticipantsName(getCellValue(row, 12));
-
-        // Столбец N: Адрес
         agent.setAddress(getCellValue(row, 13));
-
-        // Столбец O: Дата опубликования решения
         agent.setPublicationDate(parseDate(getCellValue(row, 14)));
-
-        // Столбец P: Номер специального счета
         agent.setSpecialAccountNumber(getCellValue(row, 15));
-
-        // Столбец Q+R: Наименование и местонахождение банка
         agent.setAuthorizedBankName(getCellValue(row, 16));
-
-        // Столбец S: БИК банка
         agent.setBankBic(getCellValue(row, 17));
-
-        // Столбец T: Корреспондентский счет
         agent.setCorrespondentAccount(getCellValue(row, 18));
-
-        // Столбец U: Дата открытия счета
         agent.setAccountOpeningDate(parseDate(getCellValue(row, 19)));
-
-        // Столбец V: Дата договора счета
         agent.setAccountAgreementDate(parseDate(getCellValue(row, 20)));
 
-        log.debug("Распарсен агент: {} (ИНН: {})", agent.getFullName(), agent.getInn());
+        if (log.isDebugEnabled()) {
+            log.debug("Распарсен агент: '{}' (ИНН: {}, строка: {})",
+                    agent.getFullName(),
+                    agent.getInn() != null ? agent.getInn() : "<нет>",
+                    row.getRowNum() + 1);
+        }
 
         return agent;
     }
@@ -225,130 +202,254 @@ public class ForeignAgentService {
         Cell cell = row.getCell(cellIndex);
         if (cell == null) return null;
 
-        return switch (cell.getCellType()) {
-            case STRING -> cell.getStringCellValue().trim();
-            case NUMERIC -> {
-                if (DateUtil.isCellDateFormatted(cell)) {
-                    yield cell.getLocalDateTimeCellValue().toLocalDate().toString();
-                }
-                double numValue = cell.getNumericCellValue();
-                if (numValue == (long) numValue) {
-                    yield String.valueOf((long) numValue);
-                }
-                yield String.valueOf(numValue);
+        try {
+            switch (cell.getCellType()) {
+                case STRING:
+                    String stringValue = cell.getStringCellValue();
+                    return stringValue != null ? stringValue.trim() : "";
+
+                case NUMERIC:
+                    if (DateUtil.isCellDateFormatted(cell)) {
+                        LocalDate date = cell.getLocalDateTimeCellValue().toLocalDate();
+                        return date.format(DATE_FORMATTER);
+                    }
+
+                    double numValue = cell.getNumericCellValue();
+                    if (numValue == (long) numValue) {
+                        long longValue = (long) numValue;
+                        // Для ИНН/ОГРН
+                        if (longValue > 0 && longValue < 10_000_000_000_000L) {
+                            return String.valueOf(longValue);
+                        }
+                    }
+                    return String.valueOf(numValue);
+
+                case BOOLEAN:
+                    return String.valueOf(cell.getBooleanCellValue());
+
+                case FORMULA:
+                    try {
+                        if (DateUtil.isCellDateFormatted(cell)) {
+                            LocalDate date = cell.getLocalDateTimeCellValue().toLocalDate();
+                            return date.format(DATE_FORMATTER);
+                        }
+
+                        return switch (cell.getCachedFormulaResultType()) {
+                            case STRING -> {
+                                String formulaString = cell.getStringCellValue();
+                                yield formulaString != null ? formulaString.trim() : "";
+                            }
+                            case NUMERIC -> String.valueOf(cell.getNumericCellValue());
+                            case BOOLEAN -> String.valueOf(cell.getBooleanCellValue());
+                            default -> "";
+                        };
+                    } catch (Exception e) {
+                        log.warn("Ошибка чтения формулы в строке {} столбец {}",
+                                row.getRowNum() + 1, cellIndex + 1);
+                        return "";
+                    }
+
+                case ERROR:
+                    log.warn("Ячейка с ошибкой в строке {} столбец {}",
+                            row.getRowNum() + 1, cellIndex + 1);
+                    return "";
+                case BLANK:
+                default:
+                    return "";
             }
-            case BOOLEAN -> String.valueOf(cell.getBooleanCellValue());
-            case FORMULA -> {
-                switch (cell.getCachedFormulaResultType()) {
-                    case STRING:
-                        yield cell.getStringCellValue();
-                    case NUMERIC:
-                        yield String.valueOf(cell.getNumericCellValue());
-                    case BOOLEAN:
-                        yield String.valueOf(cell.getBooleanCellValue());
-                    default:
-                        yield null;
-                }
-            }
-            default -> null;
-        };
+        } catch (Exception e) {
+            log.warn("Ошибка чтения ячейки в строке {} столбец {}: {}",
+                    row.getRowNum() + 1, cellIndex + 1, e.getMessage());
+            return "";
+        }
     }
 
     private LocalDate parseDate(String dateStr) {
-        if (dateStr == null || dateStr.isBlank()) {
+        if (dateStr == null || dateStr.trim().isEmpty()) {
             return null;
         }
+
+        String trimmed = dateStr.trim();
+
         try {
-            return LocalDate.parse(dateStr, DATE_FORMATTER);
+            return LocalDate.parse(trimmed, DATE_FORMATTER);
         } catch (Exception e) {
             try {
-                return LocalDate.parse(dateStr);
-            } catch (Exception ex) {
-                log.warn("Не удалось распарсить дату: {}", dateStr);
+                double excelDateValue = Double.parseDouble(trimmed);
+                LocalDate baseDate = LocalDate.of(1899, 12, 30);
+                return baseDate.plusDays((long) excelDateValue);
+            } catch (NumberFormatException nfe) {
+                log.debug("Не удалось распарсить дату: '{}'", trimmed);
                 return null;
             }
         }
     }
 
     private LocalDateTime parseDateTime(String dateTimeStr) {
-        if (dateTimeStr == null || dateTimeStr.isBlank()) {
+        if (dateTimeStr == null || dateTimeStr.trim().isEmpty()) {
             return null;
         }
 
+        String trimmed = dateTimeStr.trim();
+
         try {
-            if (dateTimeStr.contains(" ")) {
-                return LocalDateTime.parse(dateTimeStr, DATE_TIME_FORMATTER);
-            } else if (dateTimeStr.contains("-")) {
-                return LocalDate.parse(dateTimeStr).atStartOfDay();
-            } else {
-                return LocalDate.parse(dateTimeStr, DATE_FORMATTER).atStartOfDay();
+            if (trimmed.contains(" ")) {
+                return LocalDateTime.parse(trimmed, DATE_TIME_FORMATTER);
             }
+            LocalDate date = parseDate(trimmed);
+            return date != null ? date.atStartOfDay() : null;
         } catch (Exception e) {
-            log.warn("Не удалось распарсить дату/время: {} ({})", dateTimeStr, e.getMessage());
+            log.warn("Не удалось распарсить дату/время: {}", trimmed);
             return null;
         }
     }
 
     /**
      * Метод для создания уникального ключа записи ForeignAgent
-     * Используем комбинацию наиболее стабильных полей для идентификации уникальности
+     * Используем entryNumber (№ п/п) как уникальный идентификатор записи в реестре
      */
     private String getUniqueKey(ForeignAgent agent) {
-        StringBuilder keyBuilder = new StringBuilder();
+        if (agent == null) return null;
 
-        if (agent.getFullName() != null) {
-            keyBuilder.append(agent.getFullName().trim().toLowerCase());
+        // Используем entryNumber как уникальный ключ
+        // Даже у одной организации могут быть разные записи в реестре
+        if (agent.getEntryNumber() != null && !agent.getEntryNumber().trim().isEmpty()) {
+            String key = normalizeString(agent.getEntryNumber());
+
+            if (log.isTraceEnabled()) {
+                log.trace("Создан ключ для {}: entryNumber={}", agent.getFullName(), key);
+            }
+
+            return key;
         }
-        keyBuilder.append("|");
+        log.warn("У агента отсутствует entryNumber: {}", agent.getFullName());
+        return "";
+    }
 
-        if (agent.getInn() != null) {
-            keyBuilder.append(agent.getInn().trim());
-        }
-        keyBuilder.append("|");
-
-        if (agent.getInclusionDecisionDate() != null) {
-            keyBuilder.append(agent.getInclusionDecisionDate());
-        }
-        keyBuilder.append("|");
-
-        if (agent.getOgrn() != null) {
-            keyBuilder.append(agent.getOgrn().trim());
-        }
-        keyBuilder.append("|");
-
-        if (agent.getRegistrationNumber() != null) {
-            keyBuilder.append(agent.getRegistrationNumber().trim());
-        }
-
-        return keyBuilder.toString();
+    private String normalizeString(String str) {
+        if (str == null) return "";
+        return str.trim();
     }
 
     /**
      * Проверяет, изменились ли данные агента
      */
     private boolean hasDataChanged(ForeignAgent newAgent, ForeignAgent existingAgent) {
-        return !Objects.equals(newAgent.getFullName(), existingAgent.getFullName()) ||
-                !Objects.equals(newAgent.getInn(), existingAgent.getInn()) ||
-                !Objects.equals(newAgent.getOgrn(), existingAgent.getOgrn()) ||
-                !Objects.equals(newAgent.getSnils(), existingAgent.getSnils()) ||
-                !Objects.equals(newAgent.getInclusionReason(), existingAgent.getInclusionReason()) ||
+        boolean changed = !normalizedEquals(newAgent.getFullName(), existingAgent.getFullName()) ||
+                !normalizedEquals(newAgent.getInn(), existingAgent.getInn()) ||
+                !normalizedEquals(newAgent.getOgrn(), existingAgent.getOgrn()) ||
+                !normalizedEquals(newAgent.getSnils(), existingAgent.getSnils()) ||
+                !normalizedEquals(newAgent.getInclusionReason(), existingAgent.getInclusionReason()) ||
                 !Objects.equals(newAgent.getInclusionDecisionDate(), existingAgent.getInclusionDecisionDate()) ||
                 !Objects.equals(newAgent.getExclusionDecisionDate(), existingAgent.getExclusionDecisionDate()) ||
-                !Objects.equals(newAgent.getWebsiteDomain(), existingAgent.getWebsiteDomain()) ||
-                !Objects.equals(newAgent.getAgentType(), existingAgent.getAgentType()) ||
-                !Objects.equals(newAgent.getRegistrationNumber(), existingAgent.getRegistrationNumber()) ||
+                !normalizedEquals(newAgent.getWebsiteDomain(), existingAgent.getWebsiteDomain()) ||
+                !normalizedEquals(newAgent.getAgentType(), existingAgent.getAgentType()) ||
+                !normalizedEquals(newAgent.getRegistrationNumber(), existingAgent.getRegistrationNumber()) ||
                 !Objects.equals(newAgent.getBirthDate(), existingAgent.getBirthDate()) ||
-                !Objects.equals(newAgent.getParticipantsName(), existingAgent.getParticipantsName()) ||
-                !Objects.equals(newAgent.getAddress(), existingAgent.getAddress()) ||
+                !normalizedEquals(newAgent.getParticipantsName(), existingAgent.getParticipantsName()) ||
+                !normalizedEquals(newAgent.getAddress(), existingAgent.getAddress()) ||
                 !Objects.equals(newAgent.getPublicationDate(), existingAgent.getPublicationDate()) ||
-                !Objects.equals(newAgent.getSpecialAccountNumber(), existingAgent.getSpecialAccountNumber()) ||
-                !Objects.equals(newAgent.getAuthorizedBankName(), existingAgent.getAuthorizedBankName()) ||
-                !Objects.equals(newAgent.getBankBic(), existingAgent.getBankBic()) ||
-                !Objects.equals(newAgent.getCorrespondentAccount(), existingAgent.getCorrespondentAccount()) ||
+                !normalizedEquals(newAgent.getSpecialAccountNumber(), existingAgent.getSpecialAccountNumber()) ||
+                !normalizedEquals(newAgent.getAuthorizedBankName(), existingAgent.getAuthorizedBankName()) ||
+                !normalizedEquals(newAgent.getBankBic(), existingAgent.getBankBic()) ||
+                !normalizedEquals(newAgent.getCorrespondentAccount(), existingAgent.getCorrespondentAccount()) ||
                 !Objects.equals(newAgent.getAccountOpeningDate(), existingAgent.getAccountOpeningDate()) ||
                 !Objects.equals(newAgent.getAccountAgreementDate(), existingAgent.getAccountAgreementDate());
+
+        if (changed) {
+            log.info("Запись ИЗМЕНИЛАСЬ: {} (entryNumber={}, ID={})",
+                    existingAgent.getFullName(),
+                    existingAgent.getEntryNumber(),
+                    existingAgent.getId());
+
+            log.info("Агент из Excel (entryNumber={}): {}",
+                    newAgent.getEntryNumber(), newAgent);
+            log.info("Агент из БД (entryNumber={}): {}",
+                    existingAgent.getEntryNumber(), existingAgent);
+
+            logChangedFields(newAgent, existingAgent);
+        }
+
+        return changed;
     }
 
+    /**
+     * Логирует конкретные изменения полей для отладки
+     */
+    private void logChangedFields(ForeignAgent newAgent, ForeignAgent existingAgent) {
+        List<String> changedFields = new ArrayList<>();
+
+        if (!Objects.equals(newAgent.getFullName(), existingAgent.getFullName()))
+            changedFields.add("FullName");
+        if (!Objects.equals(newAgent.getInn(), existingAgent.getInn()))
+            changedFields.add("INN");
+        if (!Objects.equals(newAgent.getOgrn(), existingAgent.getOgrn()))
+            changedFields.add("OGRN");
+        if (!Objects.equals(newAgent.getSnils(), existingAgent.getSnils()))
+            changedFields.add("SNILS");
+        if (!Objects.equals(newAgent.getInclusionReason(), existingAgent.getInclusionReason()))
+            changedFields.add("InclusionReason");
+        if (!Objects.equals(newAgent.getInclusionDecisionDate(), existingAgent.getInclusionDecisionDate()))
+            changedFields.add("InclusionDecisionDate");
+        if (!Objects.equals(newAgent.getExclusionDecisionDate(), existingAgent.getExclusionDecisionDate()))
+            changedFields.add("ExclusionDecisionDate");
+        if (!Objects.equals(newAgent.getWebsiteDomain(), existingAgent.getWebsiteDomain()))
+            changedFields.add("WebsiteDomain");
+        if (!Objects.equals(newAgent.getAgentType(), existingAgent.getAgentType()))
+            changedFields.add("AgentType");
+        if (!Objects.equals(newAgent.getRegistrationNumber(), existingAgent.getRegistrationNumber()))
+            changedFields.add("RegistrationNumber");
+        if (!Objects.equals(newAgent.getBirthDate(), existingAgent.getBirthDate()))
+            changedFields.add("BirthDate");
+        if (!Objects.equals(newAgent.getParticipantsName(), existingAgent.getParticipantsName()))
+            changedFields.add("ParticipantsName");
+        if (!Objects.equals(newAgent.getAddress(), existingAgent.getAddress()))
+            changedFields.add("Address");
+        if (!Objects.equals(newAgent.getPublicationDate(), existingAgent.getPublicationDate()))
+            changedFields.add("PublicationDate");
+        if (!Objects.equals(newAgent.getSpecialAccountNumber(), existingAgent.getSpecialAccountNumber()))
+            changedFields.add("SpecialAccountNumber");
+        if (!Objects.equals(newAgent.getAuthorizedBankName(), existingAgent.getAuthorizedBankName()))
+            changedFields.add("AuthorizedBankName");
+        if (!Objects.equals(newAgent.getBankBic(), existingAgent.getBankBic()))
+            changedFields.add("BankBic");
+        if (!Objects.equals(newAgent.getCorrespondentAccount(), existingAgent.getCorrespondentAccount()))
+            changedFields.add("CorrespondentAccount");
+        if (!Objects.equals(newAgent.getAccountOpeningDate(), existingAgent.getAccountOpeningDate()))
+            changedFields.add("AccountOpeningDate");
+        if (!Objects.equals(newAgent.getAccountAgreementDate(), existingAgent.getAccountAgreementDate()))
+            changedFields.add("AccountAgreementDate");
+
+        if (!changedFields.isEmpty()) {
+            log.info("Измененные поля: {}", String.join(", ", changedFields));
+        }
+    }
+
+    /**
+     * Сравнение строк с нормализацией: NULL, пустая строка и строка из пробелов считаются равными
+     */
+    private boolean normalizedEquals(String str1, String str2) {
+        // Нормализуем обе строки
+        String norm1 = normalizeForComparison(str1);
+        String norm2 = normalizeForComparison(str2);
+
+        // Сравниваем нормализованные значения
+        return Objects.equals(norm1, norm2);
+    }
+
+    /**
+     * Нормализация для сравнения: приводим NULL, пустые строки и пробелы к единому виду
+     */
+    private String normalizeForComparison(String str) {
+        if (str == null) return "";
+
+        String trimmed = str.trim();
+
+        // Если после trim строка пустая - возвращаем пустую строку
+        if (trimmed.isEmpty()) return "";
+
+        return trimmed;
+    }
 
     /**
      * Обновляет данные существующего агента новыми значениями
@@ -458,10 +559,6 @@ public class ForeignAgentService {
             hasChanges = true;
         }
 
-        // Служебные поля не обновляем - они остаются как есть
-        // existingAgent.setRegistryExportDate(registryExportDate);
-        // existingAgent.setEntryNumber(entryNumber);
-
         if (hasChanges) {
             log.debug("Обновлены данные для агента: {} (ID: {})",
                     existingAgent.getFullName(), existingAgent.getId());
@@ -472,16 +569,15 @@ public class ForeignAgentService {
     }
 
     /**
-     * Сравнивает две строки с учетом null и trim
+     * Сравнивает две строки с учетом null, пустых строк и пробелов
      */
     private boolean stringsEqual(String str1, String str2) {
-        if (str1 == null && str2 == null) {
-            return true;
-        }
-        if (str1 == null || str2 == null) {
-            return false;
-        }
-        return str1.trim().equals(str2.trim());
+        // Нормализуем обе строки
+        String norm1 = normalizeForComparison(str1);
+        String norm2 = normalizeForComparison(str2);
+
+        // Сравниваем нормализованные значения
+        return Objects.equals(norm1, norm2);
     }
 
     /**

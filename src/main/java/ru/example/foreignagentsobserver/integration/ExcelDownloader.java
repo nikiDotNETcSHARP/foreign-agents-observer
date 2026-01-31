@@ -47,7 +47,7 @@ public class ExcelDownloader {
 
             System.out.println("Скачивание началось...");
 
-            Thread.sleep(30000);
+            Thread.sleep(3000);
 
             File downloadDir = new File("C:\\temp\\downloads");
             File[] files = downloadDir.listFiles((dir, name) ->

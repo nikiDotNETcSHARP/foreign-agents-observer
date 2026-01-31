@@ -3,7 +3,7 @@ spring:
     name: foreign-agents-observer
 
   datasource:
-    url: jdbc:oracle:thin:@${DB_HOST:localhost}:${DB_PORT:1521}:${DB_SERVICE_NAME:XE}
+    url: jdbc:oracle:thin:@${DB_HOST:oracle-db}:${DB_PORT:1521}/${DB_SERVICE_NAME:FOREIGN_AGENTS_REGISTRY}
     username: ${DB_USERNAME:system}
     password: ${DB_PASSWORD:oracle123}
     driver-class-name: oracle.jdbc.OracleDriver

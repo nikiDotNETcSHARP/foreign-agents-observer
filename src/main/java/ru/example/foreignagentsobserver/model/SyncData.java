@@ -2,7 +2,7 @@ package ru.example.foreignagentsobserver.model;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;
-import lombok.NoArgsConstructor;;
+import lombok.NoArgsConstructor;
 
 import java.util.List;
 

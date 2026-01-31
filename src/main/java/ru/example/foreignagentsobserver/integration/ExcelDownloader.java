@@ -26,6 +26,9 @@ public class ExcelDownloader {
         log.info("ChromeDriver настроен через WebDriverManager");
     }
 
+    /**
+     * Метод для скачивания реестра иностранных агентов
+     */
     public File downloadRegistry() throws Exception {
         ChromeOptions options = new ChromeOptions();
 
@@ -47,7 +50,7 @@ public class ExcelDownloader {
 
             System.out.println("Скачивание началось...");
 
-            Thread.sleep(3000);
+            Thread.sleep(5000);
 
             File downloadDir = new File("C:\\temp\\downloads");
             File[] files = downloadDir.listFiles((dir, name) ->

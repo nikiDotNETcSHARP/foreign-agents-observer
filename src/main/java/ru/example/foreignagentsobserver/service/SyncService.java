@@ -1,6 +1,5 @@
 package ru.example.foreignagentsobserver.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Async;
@@ -12,19 +11,17 @@ import ru.example.foreignagentsobserver.model.SyncData;
 @Slf4j
 public class SyncService {
 
-    private final ObjectMapper objectMapper;
-
     /**
-     * Имитация отправки
+     * Имитация отправки в основное приложение
      */
     @Async
     public void mockSendSyncData(SyncData syncData) {
         try {
             log.info("=== ИМИТАЦИЯ ОТПРАВКИ В ДРУГОЕ ПРИЛОЖЕНИЕ ===");
             log.info("Отправляемые данные:");
-            log.info("- Новые записи: {} {}", syncData.getAgentsToInsert().size(), syncData.getAgentsToInsert());
-            log.info("- Обновляемые записи: {} {}", syncData.getAgentsToUpdate().size(), syncData.getAgentsToUpdate());
-            log.info("- Удаляемые записи: {} {}", syncData.getIdsToDelete().size(), syncData.getIdsToDelete());
+            log.info("- Новые записи: {}", syncData.getAgentsToInsert().size());
+            log.info("- Обновляемые записи: {}", syncData.getAgentsToUpdate().size());
+            log.info("- Удаляемые записи: {}", syncData.getIdsToDelete().size());
 
             log.info("");
 

@@ -21,10 +21,11 @@ public class DailyRegistryDownloader {
     private final SyncService syncService;
 
     /**
-     * Это с тестовым параметром, скачивающим реестр каждые 10 секунд.
+     * Скачивание, обработка и отправка данных из реестра.
+     * С тестовым параметром, скачивающим реестр каждые 30 минут.
      * Можно поменять на любое значение (раз в сутки/неделю/месяц)
      */
-    @Scheduled(fixedRate = 10000)
+    @Scheduled(fixedRate = 1800000)
     public void downloadDaily() {
         log.info("Запуск ежедневного скачивания реестра...");
 
@@ -32,12 +33,10 @@ public class DailyRegistryDownloader {
             File excelFile = downloader.downloadRegistry();
             log.info("Файл скачан: {}", excelFile.getName());
 
-            // Обрабатываем Excel и получаем данные для синхронизации
             SyncData syncData = foreignAgentService.processExcel(excelFile);
 
             if (syncData != null && !syncData.isEmpty()) {
                 log.info("Обработка завершена. Данные для синхронизации подготовлены");
-                // Мок отправки данных в главное приложение
                 syncService.mockSendSyncData(syncData);
             } else {
                 log.info("Загруженные из реестра данные не изменились");

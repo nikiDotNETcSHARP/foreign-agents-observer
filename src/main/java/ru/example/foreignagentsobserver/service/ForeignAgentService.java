@@ -2,7 +2,12 @@ package ru.example.foreignagentsobserver.service;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.DateUtil;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.example.foreignagentsobserver.model.SyncData;
@@ -21,6 +26,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+/**
+ * TODO: Разбить на несколько сервисов
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -89,17 +97,19 @@ public class ForeignAgentService {
             }
         }
 
-        // Выполняем операции в БД
+        // Выполняем операции на удаление лишнего
         if (!agentsToDelete.isEmpty()) {
             foreignAgentJdbcRepository.deleteAll(agentsToDelete);
             log.info("Удалено записей, отсутствующих в Excel: {}", agentsToDelete.size());
         }
 
+        // Выполняем операции на обновление
         if (!agentsToUpdate.isEmpty()) {
             foreignAgentJdbcRepository.updateAgentsInBatch(agentsToUpdate);
             log.info("Обновлено записей: {}", agentsToUpdate.size());
         }
 
+        // Выполняем операции на вставку нового
         if (!agentsToInsert.isEmpty()) {
             foreignAgentJdbcRepository.saveAllProcedure(agentsToInsert);
             log.info("Сохранено новых записей: {}", agentsToInsert.size());
@@ -107,19 +117,22 @@ public class ForeignAgentService {
 
         log.info("Пропущено идентичных записей: {}", skippedIdenticalCount);
 
-        // Подготавливаем данные для синхронизации
+        // Подготавливаем данные для отправки в основное приложение
         SyncData syncData = new SyncData(agentsToInsert,
                                          agentsToUpdate,
                                          agentsToDelete,
                                          LocalDateTime.now().format(DATE_TIME_FORMATTER),
                                          "foreign-agents-observer");
 
-        log.info("Подготовлены данные для синхронизации: +{} новых, ~{} обновлено, -{} удалено, ={} пропущено",
+        log.info("Подготовлены данные для синхронизации: {} новых, {} обновлено, {} удалено, {} пропущено",
                 agentsToInsert.size(), agentsToUpdate.size(), agentsToDelete.size(), skippedIdenticalCount);
 
         return syncData;
     }
 
+    /**
+     * Парсинг Excel файла
+     */
     private List<ForeignAgent> parseExcelFile(File excelFile) throws Exception {
         List<ForeignAgent> agents = new ArrayList<>();
 
@@ -132,7 +145,7 @@ public class ForeignAgentService {
             LocalDateTime exportDate = parseDateTime(getCellValue(row2, 0));
             log.info("Дата экспорта реестра: {}", exportDate);
 
-            for (int rowIndex = 4; rowIndex <= sheet.getLastRowNum(); rowIndex++) {
+            for (int rowIndex = 3; rowIndex <= sheet.getLastRowNum(); rowIndex++) {
                 Row row = sheet.getRow(rowIndex);
                 if (row == null) continue;
 
@@ -146,6 +159,9 @@ public class ForeignAgentService {
         return agents;
     }
 
+    /**
+     * Парсинг строки Excel файла
+     */
     private ForeignAgent parseRow(Row row, LocalDateTime exportDate) {
         ForeignAgent agent = new ForeignAgent();
         agent.setRegistryExportDate(exportDate);
@@ -196,6 +212,9 @@ public class ForeignAgentService {
         return agent;
     }
 
+    /**
+     * Получение значения ячейки Excel файла
+     */
     private String getCellValue(Row row, int cellIndex) {
         if (row == null) return null;
 
@@ -314,7 +333,7 @@ public class ForeignAgentService {
         // Используем entryNumber как уникальный ключ
         // Даже у одной организации могут быть разные записи в реестре
         if (agent.getEntryNumber() != null && !agent.getEntryNumber().trim().isEmpty()) {
-            String key = normalizeString(agent.getEntryNumber());
+            String key = normalizeForComparison(agent.getEntryNumber());
 
             if (log.isTraceEnabled()) {
                 log.trace("Создан ключ для {}: entryNumber={}", agent.getFullName(), key);
@@ -323,12 +342,7 @@ public class ForeignAgentService {
             return key;
         }
         log.warn("У агента отсутствует entryNumber: {}", agent.getFullName());
-        return "";
-    }
-
-    private String normalizeString(String str) {
-        if (str == null) return "";
-        return str.trim();
+        return null;
     }
 
     /**
@@ -375,6 +389,7 @@ public class ForeignAgentService {
 
     /**
      * Логирует конкретные изменения полей для отладки
+     * TODO: переделать в switch
      */
     private void logChangedFields(ForeignAgent newAgent, ForeignAgent existingAgent) {
         List<String> changedFields = new ArrayList<>();
@@ -426,60 +441,42 @@ public class ForeignAgentService {
     }
 
     /**
-     * Сравнение строк с нормализацией: NULL, пустая строка и строка из пробелов считаются равными
-     */
-    private boolean normalizedEquals(String str1, String str2) {
-        // Нормализуем обе строки
-        String norm1 = normalizeForComparison(str1);
-        String norm2 = normalizeForComparison(str2);
-
-        // Сравниваем нормализованные значения
-        return Objects.equals(norm1, norm2);
-    }
-
-    /**
      * Нормализация для сравнения: приводим NULL, пустые строки и пробелы к единому виду
      */
     private String normalizeForComparison(String str) {
         if (str == null) return "";
-
-        String trimmed = str.trim();
-
-        // Если после trim строка пустая - возвращаем пустую строку
-        if (trimmed.isEmpty()) return "";
-
-        return trimmed;
+        return str.trim();
     }
 
     /**
      * Обновляет данные существующего агента новыми значениями
      * Изменяет только те поля, которые действительно изменились
+     * TODO: переделать в switch
      */
     private void updateAgentData(ForeignAgent existingAgent, ForeignAgent newAgent) {
         boolean hasChanges = false;
 
-        // Проверяем и обновляем только изменившиеся поля
-        if (!stringsEqual(existingAgent.getFullName(), newAgent.getFullName())) {
+        if (!normalizedEquals(existingAgent.getFullName(), newAgent.getFullName())) {
             existingAgent.setFullName(newAgent.getFullName());
             hasChanges = true;
         }
 
-        if (!stringsEqual(existingAgent.getInn(), newAgent.getInn())) {
+        if (!normalizedEquals(existingAgent.getInn(), newAgent.getInn())) {
             existingAgent.setInn(newAgent.getInn());
             hasChanges = true;
         }
 
-        if (!stringsEqual(existingAgent.getOgrn(), newAgent.getOgrn())) {
+        if (!normalizedEquals(existingAgent.getOgrn(), newAgent.getOgrn())) {
             existingAgent.setOgrn(newAgent.getOgrn());
             hasChanges = true;
         }
 
-        if (!stringsEqual(existingAgent.getSnils(), newAgent.getSnils())) {
+        if (!normalizedEquals(existingAgent.getSnils(), newAgent.getSnils())) {
             existingAgent.setSnils(newAgent.getSnils());
             hasChanges = true;
         }
 
-        if (!stringsEqual(existingAgent.getInclusionReason(), newAgent.getInclusionReason())) {
+        if (!normalizedEquals(existingAgent.getInclusionReason(), newAgent.getInclusionReason())) {
             existingAgent.setInclusionReason(newAgent.getInclusionReason());
             hasChanges = true;
         }
@@ -494,17 +491,17 @@ public class ForeignAgentService {
             hasChanges = true;
         }
 
-        if (!stringsEqual(existingAgent.getWebsiteDomain(), newAgent.getWebsiteDomain())) {
+        if (!normalizedEquals(existingAgent.getWebsiteDomain(), newAgent.getWebsiteDomain())) {
             existingAgent.setWebsiteDomain(newAgent.getWebsiteDomain());
             hasChanges = true;
         }
 
-        if (!stringsEqual(existingAgent.getAgentType(), newAgent.getAgentType())) {
+        if (!normalizedEquals(existingAgent.getAgentType(), newAgent.getAgentType())) {
             existingAgent.setAgentType(newAgent.getAgentType());
             hasChanges = true;
         }
 
-        if (!stringsEqual(existingAgent.getRegistrationNumber(), newAgent.getRegistrationNumber())) {
+        if (!normalizedEquals(existingAgent.getRegistrationNumber(), newAgent.getRegistrationNumber())) {
             existingAgent.setRegistrationNumber(newAgent.getRegistrationNumber());
             hasChanges = true;
         }
@@ -514,12 +511,12 @@ public class ForeignAgentService {
             hasChanges = true;
         }
 
-        if (!stringsEqual(existingAgent.getParticipantsName(), newAgent.getParticipantsName())) {
+        if (!normalizedEquals(existingAgent.getParticipantsName(), newAgent.getParticipantsName())) {
             existingAgent.setParticipantsName(newAgent.getParticipantsName());
             hasChanges = true;
         }
 
-        if (!stringsEqual(existingAgent.getAddress(), newAgent.getAddress())) {
+        if (!normalizedEquals(existingAgent.getAddress(), newAgent.getAddress())) {
             existingAgent.setAddress(newAgent.getAddress());
             hasChanges = true;
         }
@@ -529,22 +526,22 @@ public class ForeignAgentService {
             hasChanges = true;
         }
 
-        if (!stringsEqual(existingAgent.getSpecialAccountNumber(), newAgent.getSpecialAccountNumber())) {
+        if (!normalizedEquals(existingAgent.getSpecialAccountNumber(), newAgent.getSpecialAccountNumber())) {
             existingAgent.setSpecialAccountNumber(newAgent.getSpecialAccountNumber());
             hasChanges = true;
         }
 
-        if (!stringsEqual(existingAgent.getAuthorizedBankName(), newAgent.getAuthorizedBankName())) {
+        if (!normalizedEquals(existingAgent.getAuthorizedBankName(), newAgent.getAuthorizedBankName())) {
             existingAgent.setAuthorizedBankName(newAgent.getAuthorizedBankName());
             hasChanges = true;
         }
 
-        if (!stringsEqual(existingAgent.getBankBic(), newAgent.getBankBic())) {
+        if (!normalizedEquals(existingAgent.getBankBic(), newAgent.getBankBic())) {
             existingAgent.setBankBic(newAgent.getBankBic());
             hasChanges = true;
         }
 
-        if (!stringsEqual(existingAgent.getCorrespondentAccount(), newAgent.getCorrespondentAccount())) {
+        if (!normalizedEquals(existingAgent.getCorrespondentAccount(), newAgent.getCorrespondentAccount())) {
             existingAgent.setCorrespondentAccount(newAgent.getCorrespondentAccount());
             hasChanges = true;
         }
@@ -569,14 +566,11 @@ public class ForeignAgentService {
     }
 
     /**
-     * Сравнивает две строки с учетом null, пустых строк и пробелов
+     * Сравнение строк с нормализацией: NULL, пустая строка и строка из пробелов считаются равными
      */
-    private boolean stringsEqual(String str1, String str2) {
-        // Нормализуем обе строки
+    private boolean normalizedEquals(String str1, String str2) {
         String norm1 = normalizeForComparison(str1);
         String norm2 = normalizeForComparison(str2);
-
-        // Сравниваем нормализованные значения
         return Objects.equals(norm1, norm2);
     }
 

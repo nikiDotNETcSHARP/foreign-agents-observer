@@ -19,27 +19,6 @@ services:
       timeout: 10s
       retries: 5
 
-  app:
-    container_name: fa-observer-app
-    build:
-      context: ../
-      dockerfile: ./foreign-agents-observer/Dockerfile
-    ports:
-      - "8080:8080"
-    restart: unless-stopped
-    networks:
-      - f_agent_observer_network
-    depends_on:
-      oracle-db:
-        condition: service_healthy
-    environment:
-      - SPRING_PROFILES_ACTIVE=docker
-      - DB_HOST=oracle-db
-      - DB_PORT=1521
-      - DB_SERVICE_NAME=FOREIGN_AGENTS_REGISTRY
-      - DB_USERNAME=system
-      - DB_PASSWORD=oracle123
-
 networks:
   f_agent_observer_network:
     driver: bridge
